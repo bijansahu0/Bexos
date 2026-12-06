@@ -2,59 +2,17 @@ workflows:
   bexos-apk:
     name: Bexos APK
     max_build_duration: 30
+    instance_type: linux_x2
     environment:
       flutter: stable
     scripts:
       - name: Create Android platform files
         script: flutter create --platforms=android --org com.bexos --project-name bexos_app .
-      - name: Restore app code, assets and patch android
+      - name: Restore app code and patch manifest
         script: |
           mkdir -p lib assets
-          if [ -f "src_main/main.dart" ]; then
-            cp src_main/main.dart lib/main.dart
-          elif [ -f "main.dart" ]; then
-            cp main.dart lib/main.dart
-          fi
-
-          for f in bexos.html admin.html partner.html common.css common.js firebase-config.js qr.jpg; do
-            if [ -f "$f" ] && [ ! -f "assets/$f" ]; then
-              cp "$f" "assets/$f"
-            fi
-          done
-
-          if [ -f "tool/patch_android.py" ]; then
-            python3 tool/patch_android.py
-          elif [ -f "patch_android.py" ]; then
-            python3 patch_android.py
-          fi
-
-          python3 - << 'EOF'
-          p = "android/app/build.gradle"
-          try:
-              with open(p, "r", encoding="utf-8") as fp:
-                  txt = fp.read()
-
-              lint_snippet = """
-    lintOptions {
-        checkReleaseBuilds false
-        abortOnError false
-    }
-"""
-              if "checkReleaseBuilds false" not in txt:
-                  target = "android {"
-                  idx = txt.find(target)
-                  if idx != -1:
-                      insert_pos = idx + len(target)
-                      txt = txt[:insert_pos] + lint_snippet + txt[insert_pos:]
-                  else:
-                      txt = txt + "\nandroid {\n" + lint_snippet + "}\n"
-
-                  with open(p, "w", encoding="utf-8") as fp:
-                      fp.write(txt)
-                  print("Patched lintOptions inside android block.")
-          except Exception as e:
-              print("Gradle lint patch failed:", e)
-          EOF
+          cp main.dart lib/main.dart
+          python3 patch_android.py
       - name: Get packages
         script: flutter pub get
       - name: Build release APK
