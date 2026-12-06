@@ -1,0 +1,29 @@
+workflows:
+  bexos-customer-android:
+    name: Bexos Customer Android
+    max_build_duration: 30
+    environment:
+      flutter: stable
+    scripts:
+      - name: Create Android project
+        script: |
+          flutter create --platforms=android --org com.bexos --project-name bexos_customer .
+          rm -rf test
+      - name: Copy main.dart
+        script: |
+          mkdir -p lib
+          cp main.dart lib/main.dart
+      - name: Check assets
+        script: |
+          for f in bexos.html common.css common.js firebase-config.js qr.jpg; do
+            test -f "assets/$f" || { echo "Missing assets/$f"; exit 1; }
+          done
+          ls -la assets
+      - name: Patch Android
+        script: python3 patch_android.py
+      - name: Get packages
+        script: flutter pub get
+      - name: Build release APK
+        script: flutter build apk --release
+    artifacts:
+      - build/app/outputs/flutter-apk/*.apk

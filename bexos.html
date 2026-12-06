@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Bexos</title>
+<link rel="stylesheet" href="common.css">
+</head>
+<body>
+<header class="top"><h1>Bexos</h1><p>Fresh food in 35-50 mins · Groceries in 15-25 mins</p></header>
+<main id="app"></main>
+<div id="cartbar" hidden></div>
+<nav class="nav">
+  <button data-go="home"><span>🏠</span>Home</button>
+  <button data-go="grocery"><span>🛒</span>Grocery</button>
+  <button data-go="orders"><span>📦</span>Orders</button>
+  <button data-go="account"><span>👤</span>Account</button>
+</nav>
+<div id="toast"></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script src="common.js"></script>
+<script>
+(function () {
+  const cfg = window.BEXOS_FIREBASE_CONFIG || {};
+  const ready = typeof firebase !== 'undefined' && cfg.apiKey && !/^YOUR_/.test(cfg.apiKey);
+  let auth, db, user = null, profile = null, items = [], orders = [], unsubOrders = null;
+  let view = 'home', cat = 'All', q = '', mode = 'login';
+  const UPI_ID = 'bexos@upi';
+  const D = (id, name, price, category, section, emoji) => ({ id: 'demo-' + id, name, price, category, section, emoji });
+  const DEMO = [
+    D(1, 'Veg Thali', 120, 'Meals', 'food', '🍛'), D(2, 'Paneer Roll', 90, 'Snacks', 'food', '🌯'),
+    D(3, 'Chicken Biryani', 180, 'Meals', 'food', '🍗'), D(4, 'Masala Dosa', 70, 'Meals', 'food', '🥞'),
+    D(5, 'Veg Burger', 80, 'Snacks', 'food', '🍔'), D(6, 'Cold Coffee', 60, 'Drinks', 'food', '🥤'),
+    D(7, 'Atta 5kg', 260, 'Staples', 'grocery', '🌾'), D(8, 'Toor Dal 1kg', 140, 'Staples', 'grocery', '🫘'),
+    D(9, 'Milk 500ml', 30, 'Dairy', 'grocery', '🥛'), D(10, 'Noodles 70g', 14, 'Snacks', 'grocery', '🍜'),
+    D(11, 'Biscuits', 20, 'Snacks', 'grocery', '🍪'), D(12, 'Sunflower Oil 1L', 150, 'Staples', 'grocery', '🛢️')
+  ];
+
+  if (ready) { firebase.initializeApp(cfg); auth = firebase.auth(); db = firebase.firestore(); }
+
+  const sec = () => view === 'grocery' ? 'grocery' : 'food';
+  const find = id => items.find(i => i.id === id) || Cart.items[id];
+
+  // ---------- data ----------
+  function loadItems() {
+    items = DEMO;
+    if (!ready) return;
+    db.collection('items').where('status', '==', 'approved').onSnapshot(s => {
+      const a = s.docs.map(d => Object.assign({ id: d.id }, d.data()));
+      items = a.length ? a : DEMO; refresh();
+    }, () => { items = DEMO; refresh(); });
+  }
+
+  if (ready) auth.onAuthStateChanged(async u => {
+    user = u; profile = null; orders = [];
+    if (unsubOrders) { unsubOrders(); unsubOrders = null; }
+    if (u) {
+      try { const d = await db.collection('users').doc(u.uid).get(); profile = d.exists ? d.data() : null; } catch (e) {}
+      unsubOrders = db.collection('orders').where('customerId', '==', u.uid).onSnapshot(s => {
+        orders = s.docs.map(d => Object.assign({ id: d.id }, d.data()))
+          .sort((a, b) => ((b.createdAt && b.createdAt.seconds) || 9e9) - ((a.createdAt && a.createdAt.seconds) || 9e9));
+        if (view === 'orders') render();
+      }, () => {});
+    }
+    render();
+  });
+
+  // ---------- views ----------
+  const stepper = i => {
+    const n = Cart.qty(i.id);
+    return n ? `<span class="st"><button data-sub="${esc(i.id)}">−</button><i>${n}</i><button data-add="${esc(i.id)}">+</button></span>`
+             : `<button class="add" data-add="${esc(i.id)}">ADD</button>`;
+  };
+  const warn = () => ready ? '' : '<div class="warn">Firebase is not configured yet. Edit <b>assets/firebase-config.js</b> to enable login and orders.</div>';
+
+  function render() {
+    const a = $('#app');
+    ({ home: catalog, grocery: catalog, cart: cartView, orders: ordersView, account: accountView })[view](a);
+    document.querySelectorAll('.nav button').forEach(b => b.classList.toggle('on', b.dataset.go === view));
+    cartbar(); scrollTo(0, 0);
+  }
+  function refresh() {
+    if (view === 'home' || view === 'grocery') { chips(); list(); } else if (view === 'cart') render();
+    cartbar();
+  }
+  function cartbar() {
+    const b = $('#cartbar'), n = Cart.count();
+    b.hidden = !n || view === 'cart';
+    b.dataset.go = 'cart';
+    b.innerHTML = `<span>${n} item${n > 1 ? 's' : ''}</span><span>${money(Cart.total())} · View Cart ›</span>`;
+  }
+
+  function catalog(a) {
+    a.innerHTML = warn() + `<div class="search"><input id="q" placeholder="Search ${sec() === 'food' ? 'fresh food' : 'groceries'}…" value="${esc(q)}"></div>
+      <div id="chips" class="chips"></div>
+      <h2>${sec() === 'food' ? 'Fresh Food (Within 1 Hr)' : 'Packet & Groceries'}</h2><div id="list" class="grid"></div>`;
+    $('#q').oninput = e => { q = e.target.value; list(); };
+    chips(); list();
+  }
+  function chips() {
+    const el = $('#chips'); if (!el) return;
+    const cats = ['All'].concat([...new Set(items.filter(i => (i.section || 'grocery') === sec()).map(i => i.category).filter(Boolean))]);
+    el.innerHTML = cats.map(c => `<button class="chip ${c === cat ? 'on' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('');
+  }
+  function list() {
+    const el = $('#list'); if (!el) return;
+    const t = q.trim().toLowerCase();
+    const r = items.filter(i => (i.section || 'grocery') === sec() && (cat === 'All' || i.category === cat) &&
+      (!t || (i.name + ' ' + (i.category || '')).toLowerCase().includes(t)));
+    el.innerHTML = r.length ? r.map(i => `<div class="card"><div class="em">${i.imageUrl ? `<img src="${esc(i.imageUrl)}" alt="">` : esc(i.emoji || '🛍️')}</div>
+      <b>${esc(i.name)}</b><small>${esc(i.category || '')}</small><div class="row"><b>${money(i.price)}</b>${stepper(i)}</div></div>`).join('')
+      : '<div class="empty" style="grid-column:1/-1">No items found</div>';
+  }
+
+  function cartView(a) {
+    const l = Cart.list();
+    if (!l.length) { a.innerHTML = '<div class="empty">🛒<br>Your cart is empty</div>'; return; }
+    const p = profile || {};
+    a.innerHTML = warn() + `<h2>Your Cart</h2><div class="box">${l.map(c => `<div class="line"><span>${esc(c.name)}<br><small>${money(c.price)}</small></span>
+      <span class="st"><button data-sub="${esc(c.id)}">−</button><i>${c.qty}</i><button data-add="${esc(c.id)}">+</button></span><b>${money(c.price * c.qty)}</b></div>`).join('')}
+      <div class="line"><span>Subtotal</span><span>${money(Cart.subtotal())}</span></div>
+      <div class="line"><span>Delivery fee</span><span>${money(DELIVERY_FEE)}</span></div>
+      <div class="line tot"><span>Total</span><span>${money(Cart.total())}</span></div></div>
+      <h2>Delivery details</h2><div class="box">
+      <input id="cn" placeholder="Full name" value="${esc(p.name || '')}">
+      <input id="cp" placeholder="10-digit phone" inputmode="numeric" maxlength="10" value="${esc(p.phone || '')}">
+      <textarea id="ca" rows="3" placeholder="Full delivery address"></textarea></div>
+      <h2>Payment</h2><div class="pay"><label><input type="radio" name="pay" value="UPI" checked><span>UPI (QR)</span></label>
+      <label><input type="radio" name="pay" value="COD"><span>Cash on Delivery</span></label></div>
+      <div id="upi" class="box"><div style="text-align:center">Scan &amp; pay <b>${money(Cart.total())}</b><br><small>UPI ID: ${UPI_ID}</small></div>
+      <img class="qr" src="qr.jpg" alt="UPI QR"><input id="cu" placeholder="12-digit UTR number" inputmode="numeric" maxlength="12"></div>
+      <button id="place" class="btn">Place Order · ${money(Cart.total())}</button>`;
+    a.querySelectorAll('input[name=pay]').forEach(r => r.onchange = () => { $('#upi').hidden = r.value === 'COD' && r.checked; });
+    $('#place').onclick = place;
+  }
+
+  async function place() {
+    if (!ready) return toast('Firebase is not configured');
+    if (!user) { toast('Please log in to place an order'); view = 'account'; return render(); }
+    const name = $('#cn').value.trim(), phone = $('#cp').value.trim(), address = $('#ca').value.trim();
+    const pay = document.querySelector('input[name=pay]:checked').value, utr = $('#cu').value.trim();
+    if (name.length < 2) return toast('Enter your name');
+    if (!/^\d{10}$/.test(phone)) return toast('Enter a valid 10-digit phone');
+    if (address.length < 8) return toast('Enter your full address');
+    if (pay === 'UPI' && !/^\d{12}$/.test(utr)) return toast('Enter the 12-digit UTR');
+    const btn = $('#place'); btn.disabled = true;
+    try {
+      await db.collection('orders').add({
+        customerId: user.uid, customerName: name, phone, address,
+        items: Cart.list().map(c => ({ id: c.id, name: c.name, price: c.price, qty: c.qty })),
+        subtotal: Cart.subtotal(), deliveryFee: DELIVERY_FEE, total: Cart.total(),
+        paymentMethod: pay, utr: pay === 'UPI' ? utr : '', status: 'Placed',
+        createdAt: firebase.firestore.FieldValue.serverTimestamp()
+      });
+      Cart.clear(); toast('Order placed!'); view = 'orders'; render();
+    } catch (e) { btn.disabled = false; toast('Could not place order: ' + e.message); }
+  }
+
+  function ordersView(a) {
+    if (!user) { a.innerHTML = warn() + '<div class="empty">Log in to see your orders<br><br><button class="btn" data-go="account">Go to Account</button></div>'; return; }
+    a.innerHTML = '<h2>My Orders</h2>' + (orders.length ? orders.map(o => `<div class="box"><div class="line"><b>#${esc(o.id.slice(-6).toUpperCase())}</b>
+      <span class="chipst ${esc(String(o.status).toLowerCase())}">${esc(o.status)}</span></div>
+      <small>${(o.items || []).map(i => esc(i.name) + ' × ' + i.qty).join(', ')}</small>
+      <div class="line tot"><span>${esc(o.paymentMethod)}</span><span>${money(o.total)}</span></div></div>`).join('')
+      : '<div class="empty">No orders yet</div>');
+  }
+
+  function accountView(a) {
+    if (user) {
+      const p = profile || {};
+      a.innerHTML = `<h2>Account</h2><div class="box"><div class="line"><span>Name</span><b>${esc(p.name || '—')}</b></div>
+        <div class="line"><span>Email</span><b>${esc(user.email)}</b></div><div class="line"><span>Phone</span><b>${esc(p.phone || '—')}</b></div>
+        <div class="line"><span>Role</span><b>${esc(p.role || 'customer')}</b></div></div><button id="out" class="btn alt">Log out</button>`;
+      $('#out').onclick = () => auth.signOut();
+      return;
+    }
+    const su = mode === 'signup';
+    a.innerHTML = warn() + `<div class="tabs"><button class="chip ${su ? '' : 'on'}" data-mode="login">Log In</button><button class="chip ${su ? 'on' : ''}" data-mode="signup">Sign Up</button></div>
+      <div class="box">${su ? '<input id="an" placeholder="Full name"><input id="ap" placeholder="10-digit phone" inputmode="numeric" maxlength="10">' : ''}
+      <input id="ae" type="email" placeholder="Email"><input id="aw" type="password" placeholder="Password (min 6 chars)">
+      <button id="go" class="btn">${su ? 'Create Account' : 'Log In'}</button></div>`;
+    $('#go').onclick = su ? signup : login;
+  }
+
+  async function login() {
+    if (!ready) return toast('Firebase is not configured');
+    try { await auth.signInWithEmailAndPassword($('#ae').value.trim(), $('#aw').value); toast('Welcome back!'); }
+    catch (e) { toast(e.message); }
+  }
+  async function signup() {
+    if (!ready) return toast('Firebase is not configured');
+    const name = $('#an').value.trim(), phone = $('#ap').value.trim(), email = $('#ae').value.trim(), pw = $('#aw').value;
+    if (name.length < 2) return toast('Enter your name');
+    if (!/^\d{10}$/.test(phone)) return toast('Enter a valid 10-digit phone');
+    if (pw.length < 6) return toast('Password must be 6+ characters');
+    try {
+      const c = await auth.createUserWithEmailAndPassword(email, pw);
+      const data = { name, phone, email, role: 'customer', createdAt: firebase.firestore.FieldValue.serverTimestamp() };
+      await db.collection('users').doc(c.user.uid).set(data);
+      profile = data; toast('Account created!'); render();
+    } catch (e) { toast(e.message); }
+  }
+
+  // ---------- events ----------
+  document.addEventListener('click', e => {
+    const t = e.target.closest('[data-add],[data-sub],[data-go],[data-cat],[data-mode]'); if (!t) return;
+    const d = t.dataset;
+    if (d.add) { const i = find(d.add); if (i) { Cart.add(i); refresh(); } }
+    else if (d.sub) { Cart.sub(d.sub); refresh(); }
+    else if (d.cat) { cat = d.cat; chips(); list(); }
+    else if (d.mode) { mode = d.mode; render(); }
+    else if (d.go) { if (d.go !== view) { if (d.go === 'home' || d.go === 'grocery') { cat = 'All'; q = ''; } view = d.go; render(); } }
+  });
+
+  loadItems(); render();
+})();
+</script>
+</body>
+</html>

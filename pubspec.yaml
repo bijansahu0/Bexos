@@ -1,0 +1,24 @@
+name: bexos_customer
+description: Bexos Customer - hyperlocal food & grocery delivery.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  webview_flutter: ^4.10.0
+
+dev_dependencies:
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/bexos.html
+    - assets/common.css
+    - assets/common.js
+    - assets/firebase-config.js
+    - assets/qr.jpg
