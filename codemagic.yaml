@@ -33,12 +33,27 @@ workflows:
           try:
               with open(p, "r", encoding="utf-8") as fp:
                   txt = fp.read()
+
+              lint_snippet = """
+    lintOptions {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+"""
               if "checkReleaseBuilds false" not in txt:
-                  lint_block = "\nandroid {\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n}\n"
+                  target = "android {"
+                  idx = txt.find(target)
+                  if idx != -1:
+                      insert_pos = idx + len(target)
+                      txt = txt[:insert_pos] + lint_snippet + txt[insert_pos:]
+                  else:
+                      txt = txt + "\nandroid {\n" + lint_snippet + "}\n"
+
                   with open(p, "w", encoding="utf-8") as fp:
-                      fp.write(txt + lint_block)
+                      fp.write(txt)
+                  print("Patched lintOptions inside android block.")
           except Exception as e:
-              print("Gradle patch skipped:", e)
+              print("Gradle lint patch failed:", e)
           EOF
       - name: Get packages
         script: flutter pub get
