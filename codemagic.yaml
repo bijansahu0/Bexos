@@ -2,7 +2,6 @@ workflows:
   bexos-apk:
     name: Bexos APK
     max_build_duration: 30
-    instance_type: linux_x2
     environment:
       flutter: stable
     scripts:
@@ -10,11 +9,22 @@ workflows:
         script: flutter create --platforms=android --org com.bexos --project-name bexos_app .
       - name: Restore app code and patch manifest
         script: |
-          cp src_main/main.dart lib/main.dart
-          python3 tool/patch_android.py
+          mkdir -p lib
+          if [ -f "src_main/main.dart" ]; then
+            cp src_main/main.dart lib/main.dart
+          elif [ -f "main.dart" ]; then
+            cp main.dart lib/main.dart
+          fi
+
+          if [ -f "tool/patch_android.py" ]; then
+            python3 tool/patch_android.py
+          elif [ -f "patch_android.py" ]; then
+            python3 patch_android.py
+          fi
       - name: Get packages
         script: flutter pub get
       - name: Build release APK
         script: flutter build apk --release
     artifacts:
       - build/app/outputs/flutter-apk/*.apk
+      
