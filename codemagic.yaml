@@ -1,0 +1,20 @@
+workflows:
+  bexos-apk:
+    name: Bexos APK
+    max_build_duration: 30
+    instance_type: linux_x2
+    environment:
+      flutter: stable
+    scripts:
+      - name: Create Android platform files
+        script: flutter create --platforms=android --org com.bexos --project-name bexos_app .
+      - name: Restore app code and patch manifest
+        script: |
+          cp src_main/main.dart lib/main.dart
+          python3 tool/patch_android.py
+      - name: Get packages
+        script: flutter pub get
+      - name: Build release APK
+        script: flutter build apk --release
+    artifacts:
+      - build/app/outputs/flutter-apk/*.apk
