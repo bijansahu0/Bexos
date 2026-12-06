@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Bexos Partner</title>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="common.css">
+</head>
+<body>
+<div id="app"><div id="main"></div></div>
+<div id="toast"></div>
+<nav id="nav"></nav>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script src="common.js"></script>
+<script>
+const CATS = {food:['Biryani','Thali','Snacks','Sweets'], groc:['Atta/Rice','Chips','Beverages','Daily Needs']};
+let P = {user:null, tab:'', orders:[], myItems:[], ready:[], mine:[], mode:'login', role:'shop', err:'', busy:false, af:{name:'', phone:'', email:''}, form:{}};
+let unsubs = [];
+
+function listen(q, fn){
+  unsubs.push(q.onSnapshot(s => { fn(sortNew(s.docs.map(d => Object.assign({id:d.id}, d.data())))); render(); },
+    e => toast('Data error: ' + (e.code || e.message))));
+}
+function stopWatch(){ unsubs.forEach(u => { try{u();}catch(e){} }); unsubs = []; }
+function startWatch(){
+  stopWatch();
+  const u = P.user.uid;
+  if(P.user.role === 'shop'){
+    listen(db.collection('orders').where('shopIds', 'array-contains', u), a => P.orders = a);
+    listen(db.collection('items').where('shopId', '==', u), a => P.myItems = a);
+    P.tab = 'orders';
+  } else if(P.user.role === 'delivery'){
+    listen(db.collection('orders').where('status', '==', 'ready'), a => P.ready = a);
+    listen(db.collection('orders').where('deliveryId', '==', u), a => P.mine = a);
+    P.tab = 'tasks';
+  }
+}
+
+async function submitAuth(){
+  if(P.busy) return;
+  const name = ($('#aName') ? $('#aName').value : '').trim();
+  const phone = ($('#aPhone') ? $('#aPhone').value : '').trim();
+  const email = $('#aEmail').value.trim().toLowerCase();
+  const pass = $('#aPass').value;
+  P.af = {name, phone, email};
+  if(!validEmail(email)){ P.err = 'Sahi email daalein.'; return render(); }
+  if(pass.length < 6){ P.err = 'Password kam se kam 6 characters ka rakhein.'; return render(); }
+  if(P.mode === 'signup' && !name){ P.err = 'Apna naam daalein.'; return render(); }
+  if(P.mode === 'signup' && !/^\d{10}$/.test(phone)){ P.err = 'Sahi 10-digit mobile number daalein.'; return render(); }
+  P.busy = true; P.err = ''; render();
+  try{
+    const u = P.mode === 'signup' ? await signUp({name, email, pass, phone, role:P.role}) : await signIn(email, pass);
+    if(u.role === 'admin'){ await auth.signOut(); P.err = 'Admin ke liye Admin Panel use karein.'; }
+    else if(u.role === 'customer'){ await auth.signOut(); P.err = 'Ye customer account hai. Partner account alag banayein.'; }
+    else { P.user = u; startWatch(); toast('Welcome ' + u.name); }
+  }catch(e){ P.err = authErr(e); }
+  P.busy = false; render();
+}
+async function logout(){
+  stopWatch();
+  try{ await auth.signOut(); }catch(e){}
+  P.user = null; P.orders = []; P.myItems = []; P.ready = []; P.mine = []; P.err = '';
+  render();
+}
+
+async function setStatus(id, status){
+  try{
+    const o = [].concat(P.orders, P.ready, P.mine).find(x => x.id === id) || {};
+    const upd = {status}; upd[status + 'At'] = Date.now();
+    if(status === 'delivered' && o.pay === 'cod') upd.payStatus = 'cod_collected';
+    await db.collection('orders').doc(id).update(upd);
+    toast(STATUS[status] || status);
+  }catch(e){ toast('Fail: ' + (e.code || e.message)); }
+}
+async function pickOrder(id){
+  const ref = db.collection('orders').doc(id);
+  try{
+    await db.runTransaction(async t => {
+      const d = await t.get(ref);
+      if(!d.exists || d.data().status !== 'ready') throw new Error('Ye order ab available nahi hai');
+      t.update(ref, {status:'picked', deliveryId:P.user.uid, deliveryName:P.user.name, pickedAt:Date.now()});
+    });
+    toast('Order pick ho gaya 🛵');
+  }catch(e){ toast(e.message || 'Fail'); }
+}
+
+async function addItem(){
+  if(P.busy) return;
+  const g = id => ($('#' + id) ? $('#' + id).value.trim() : '');
+  const n = g('iN'), p = Number(g('iP')), m = Number(g('iM')) || Number(g('iP')), u = g('iU'), e = g('iE') || '🛍️', c = g('iC');
+  if(!n) return toast('Item ka naam daalein');
+  if(!(p > 0)) return toast('Sahi price daalein');
+  if(m < p) return toast('MRP price se kam nahi ho sakta');
+  const sec = CATS.food.includes(c) ? 'food' : 'groc';
+  P.busy = true;
+  try{
+    await db.collection('items').add({n, p, m, u, e, c, sec, s:P.user.name, t:'NEW', r:'4.0', status:'pending', shopId:P.user.uid, createdAt:Date.now()});
+    P.form = {};
+    toast('Item bhej diya — admin approval ke baad live hoga');
+  }catch(err){ toast('Fail: ' + (err.code || err.message)); }
+  P.busy = false; render();
+}
+async function delItem(id){
+  try{ await db.collection('items').doc(id).delete(); toast('Item hata diya'); }catch(e){ toast('Fail: ' + (e.code || e.message)); }
+}
+
+const itemsOf = o => (o.items || []).filter(i => i.shopId === P.user.uid);
+function stTag(s){ return `<span class="tag ${s === 'cancelled' || s === 'rejected' ? 'r' : (s === 'delivered' || s === 'approved' ? 'g' : '')}">${esc(STATUS[s] || s)}</span>`; }
+
+function shopOrders(){
+  const act = P.orders.filter(o => ['placed', 'accepted'].includes(o.status));
+  const rest = P.orders.filter(o => !['placed', 'accepted'].includes(o.status));
+  const card = o => `<div class="box">
+      <div class="row"><b>#${esc(o.code)}</b>${stTag(o.status)}</div>
+      <div class="mut">${fmtTime(o.createdAt)} · ${o.pay === 'upi' ? 'UPI' : 'COD'}${o.pay === 'upi' && o.payStatus !== 'verified' ? ' (payment verify baaki)' : ''}</div>
+      <div style="margin:8px 0">${itemsOf(o).map(i => `<div class="row" style="padding:3px 0"><span>${esc(i.n)} × ${i.q}</span><span>₹${i.p * i.q}</span></div>`).join('')}</div>
+      ${o.status === 'placed' ? `<div class="acts"><button class="btn gr sm" onclick="setStatus('${o.id}','accepted')">✔ Accept</button><button class="btn red sm" onclick="setStatus('${o.id}','cancelled')">✖ Reject</button></div>` : ''}
+      ${o.status === 'accepted' ? `<div class="acts"><button class="btn sm" onclick="setStatus('${o.id}','ready')">Mark Ready for pickup</button></div>` : ''}
+    </div>`;
+  return `<div class="pg"><h1>Orders</h1>${act.map(card).join('') || '<div class="empty"><b>🧾</b>Abhi koi naya order nahi</div>'}
+    ${rest.length ? `<div class="sec" style="margin:8px 0"><span>Purane orders</span><small>${rest.length}</small></div>${rest.slice(0, 15).map(card).join('')}` : ''}</div>`;
+}
+
+function shopItems(){
+  const f = P.form;
+  const opt = (arr) => arr.map(c => `<option ${f.iC === c ? 'selected' : ''}>${c}</option>`).join('');
+  return `<div class="pg"><h1>My Items</h1>
+    <div class="box">
+      <b>Naya item add karein</b><div class="mut" style="margin:4px 0 10px">Admin approve karega tab customer ko dikhega.</div>
+      <input class="f" id="iN" placeholder="Item ka naam" value="${esc(f.iN || '')}">
+      <div style="display:flex;gap:8px"><input class="f" id="iP" type="number" inputmode="numeric" placeholder="Price ₹" value="${esc(f.iP || '')}"><input class="f" id="iM" type="number" inputmode="numeric" placeholder="MRP ₹" value="${esc(f.iM || '')}"></div>
+      <div style="display:flex;gap:8px"><input class="f" id="iU" placeholder="Unit (1 L, 500 g)" value="${esc(f.iU || '')}"><input class="f" id="iE" placeholder="Emoji 🍛" value="${esc(f.iE || '')}"></div>
+      <select class="f" id="iC"><optgroup label="Fresh Food">${opt(CATS.food)}</optgroup><optgroup label="Packet &amp; Groceries">${opt(CATS.groc)}</optgroup></select>
+      <button class="btn" onclick="addItem()">${P.busy ? 'Please wait…' : 'Submit for approval'}</button>
+    </div>
+    ${P.myItems.map(i => `<div class="box"><div class="row"><div><b>${esc(i.e)} ${esc(i.n)}</b><div class="mut">₹${i.p} · ${esc(i.c)} · ${esc(i.u)}</div></div>${stTag(i.status)}</div>
+      <div class="acts"><button class="btn ghost sm" onclick="delItem('${i.id}')">Remove</button></div></div>`).join('')}
+  </div>`;
+}
+
+function deliveryTasks(){
+  const act = P.mine.filter(o => o.status === 'picked');
+  const card = (o, btn) => `<div class="box">
+      <div class="row"><b>#${esc(o.code)}</b><span class="tag">${o.pay === 'cod' ? 'Collect ₹' + o.total : 'Prepaid'}</span></div>
+      <div style="margin:6px 0">${(o.items || []).map(i => `${esc(i.n)} × ${i.q}`).join(', ')}</div>
+      <div class="mut">👤 ${esc(o.customerName)} · <a href="tel:${esc(o.phone)}" style="color:var(--o2);font-weight:700">${esc(o.phone)}</a></div>
+      <div class="mut">📍 ${esc(o.address)}</div>
+      ${btn}</div>`;
+  return `<div class="pg"><h1>Tasks</h1>
+    <div class="sec" style="margin:0 0 8px"><span>Meri active deliveries</span><small>${act.length}</small></div>
+    ${act.map(o => card(o, `<div class="acts"><button class="btn gr" onclick="setStatus('${o.id}','delivered')">✔ Delivered</button></div>`)).join('') || '<div class="empty" style="padding:16px"><b>🛵</b>Koi active delivery nahi</div>'}
+    <div class="sec" style="margin:8px 0"><span>Pickup ke liye ready</span><small>${P.ready.length}</small></div>
+    ${P.ready.map(o => card(o, `<div class="acts"><button class="btn" onclick="pickOrder('${o.id}')">Pick this order</button></div>`)).join('') || '<div class="empty" style="padding:16px"><b>⏳</b>Abhi koi order ready nahi</div>'}
+  </div>`;
+}
+
+function deliveryCash(){
+  const done = P.mine.filter(o => o.status === 'delivered');
+  const cod = done.filter(o => o.pay === 'cod');
+  const sum = cod.reduce((a, o) => a + o.total, 0);
+  return `<div class="pg"><h1>Earnings &amp; COD</h1>
+    <div class="box"><div class="row"><span>Total deliveries</span><b>${done.length}</b></div>
+      <div class="row"><span>COD cash jama karna hai</span><b>₹${sum}</b></div></div>
+    ${done.map(o => `<div class="box"><div class="row"><b>#${esc(o.code)}</b><span class="tag g">${o.pay === 'cod' ? 'COD ₹' + o.total : 'Prepaid'}</span></div><div class="mut">${fmtTime(o.deliveredAt || o.createdAt)}</div></div>`).join('')}
+  </div>`;
+}
+
+function accountView(){
+  return `<div class="pg"><h1>Account</h1>
+    <div class="box"><div class="row"><b>${esc(P.user.name)}</b><span class="tag">${P.user.role === 'shop' ? 'Shopkeeper' : 'Delivery Boy'}</span></div>
+      <div class="mut">${esc(P.user.email)} · ${esc(P.user.phone)}</div></div>
+    <button class="btn" onclick="logout()" style="margin-bottom:10px">Log Out</button>
+    <a class="btn ghost" href="bexos.html">← Customer app</a></div>`;
+}
+
+function authView(){
+  const su = P.mode === 'signup';
+  return `<div class="pg"><h1>🏪 Bexos Partner</h1>
+    ${su ? `<div class="seg"><button class="${P.role === 'shop' ? 'on' : ''}" onclick="P.role='shop';render()">Shopkeeper</button><button class="${P.role === 'delivery' ? 'on' : ''}" onclick="P.role='delivery';render()">Delivery Boy</button></div>` : ''}
+    <div class="box">
+      ${su ? `<input class="f" id="aName" placeholder="Poora naam / Dukaan ka naam" value="${esc(P.af.name)}"><input class="f" id="aPhone" type="tel" maxlength="10" placeholder="10-digit mobile" value="${esc(P.af.phone)}">` : ''}
+      <input class="f" id="aEmail" type="email" placeholder="Email address" value="${esc(P.af.email)}">
+      <input class="f" id="aPass" type="password" placeholder="Password (min 6 characters)">
+      <div class="err">${esc(P.err)}</div>
+      <button class="btn" onclick="submitAuth()">${P.busy ? 'Please wait…' : (su ? 'Sign Up' : 'Log In')}</button>
+    </div>
+    <div class="mut" style="text-align:center;margin-bottom:14px">${su ? 'Pehle se account hai?' : 'Naya partner?'}
+      <a href="#" style="color:var(--o2);font-weight:700" onclick="P.mode='${su ? 'login' : 'signup'}';P.err='';render();return false">${su ? 'Log In' : 'Sign Up'}</a></div>
+    <a class="btn ghost" href="bexos.html">← Customer app</a></div>`;
+}
+
+function renderNav(){
+  if(!P.user){ $('#nav').innerHTML = ''; return; }
+  const tabs = P.user.role === 'shop'
+    ? [['orders','🧾','Orders'], ['items','🍽️','Items'], ['account','👤','Account']]
+    : [['tasks','🛵','Tasks'], ['cash','💵','Earnings'], ['account','👤','Account']];
+  $('#nav').innerHTML = tabs.map(t => `<button class="${P.tab === t[0] ? 'on' : ''}" onclick="P.tab='${t[0]}';render();scrollTo(0,0)"><span style="font-size:20px">${t[1]}</span>${t[2]}</button>`).join('');
+}
+
+function render(){
+  ['iN','iP','iM','iU','iE','iC'].forEach(id => { const e = $('#' + id); if(e) P.form[id] = e.value; });
+  let html;
+  if(!P.user) html = authView();
+  else if(P.tab === 'account') html = accountView();
+  else if(P.user.role === 'shop') html = P.tab === 'items' ? shopItems() : shopOrders();
+  else html = P.tab === 'cash' ? deliveryCash() : deliveryTasks();
+  $('#main').innerHTML = html;
+  renderNav();
+}
+
+async function boot(){
+  if(needConfig()) return;
+  render();
+  try{
+    const u = await currentUser();
+    if(u){
+      const prof = await loadProfile(u.uid);
+      if(prof.role === 'shop' || prof.role === 'delivery'){ P.user = prof; startWatch(); }
+    }
+  }catch(e){}
+  render();
+}
+boot();
+</script>
+</body>
+</html>
