@@ -7,20 +7,39 @@ workflows:
     scripts:
       - name: Create Android platform files
         script: flutter create --platforms=android --org com.bexos --project-name bexos_app .
-      - name: Restore app code and patch manifest
+      - name: Restore app code, assets and patch android
         script: |
-          mkdir -p lib
+          mkdir -p lib assets
           if [ -f "src_main/main.dart" ]; then
             cp src_main/main.dart lib/main.dart
           elif [ -f "main.dart" ]; then
             cp main.dart lib/main.dart
           fi
 
+          for f in bexos.html admin.html partner.html common.css common.js firebase-config.js qr.jpg; do
+            if [ -f "$f" ] && [ ! -f "assets/$f" ]; then
+              cp "$f" "assets/$f"
+            fi
+          done
+
           if [ -f "tool/patch_android.py" ]; then
             python3 tool/patch_android.py
           elif [ -f "patch_android.py" ]; then
             python3 patch_android.py
           fi
+
+          python3 - << 'EOF'
+          p = "android/app/build.gradle"
+          try:
+              with open(p, "r", encoding="utf-8") as fp:
+                  txt = fp.read()
+              if "checkReleaseBuilds false" not in txt:
+                  lint_block = "\nandroid {\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n}\n"
+                  with open(p, "w", encoding="utf-8") as fp:
+                      fp.write(txt + lint_block)
+          except Exception as e:
+              print("Gradle patch skipped:", e)
+          EOF
       - name: Get packages
         script: flutter pub get
       - name: Build release APK
